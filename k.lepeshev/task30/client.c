@@ -59,7 +59,7 @@ int main(void){
     int result = 0;
 
     if(writeAll(fd, text, sizeof(text)-1) == -1){
-        perror("write pipe");
+        perror("write socket");
         result = 1;
     }
 
