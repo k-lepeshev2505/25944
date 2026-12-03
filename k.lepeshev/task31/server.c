@@ -11,7 +11,7 @@
 #include <signal.h>
 
 #define SOCKET_PATH "task31.sock"
-#define MAX_CLIENTS 10
+#define MAX_CLIENTS 2
 #define MAX_FDS (MAX_CLIENTS + 1)
 
 volatile sig_atomic_t stop = 0;
@@ -40,12 +40,14 @@ int writeAll(int fd, const char *text, size_t length){
     return 0;
 }
 
-int addClient(struct pollfd *fds, int client_fd){
+int addClient(struct pollfd *fds, int client_fd, int *escape_state){
     for(int i=1; i < MAX_FDS; i++){
         if(fds[i].fd == -1){
             fds[i].fd = client_fd;
             fds[i].events = POLLIN;
             fds[i].revents = 0;
+
+            escape_state[i] = 0;
 
             return 0;
         }
@@ -64,6 +66,51 @@ void removeClient(struct pollfd *fds, int idx){
 void handleSignal(int sig){
     (void)sig;
     stop = 1;
+}
+
+int skipEscapeByte(unsigned char ch, int *state){
+    if(*state == 1){
+        *state = 0;
+        if(ch == '[' || ch == 'O'){
+            *state = 2;
+            return 1;
+        }
+    }
+    else if(*state == 2){
+        if(ch >= 0x40 && ch <= 0x7e){
+            *state = 0;
+            return 1;
+        }
+        if(ch >= 0x20 && ch <= 0x3f)
+            return 1;
+
+        *state = 0;
+    }
+
+    return 0;
+}
+
+size_t filterBuffer(char *buffer, size_t length, int *state){
+    size_t valid_length = 0;
+
+    for(size_t i=0; i < length; i++){
+        unsigned char ch = (unsigned char)buffer[i];
+
+        if(skipEscapeByte(ch,state))
+            continue;
+
+        if(ch == 0x1b){
+            *state = 1;
+            continue;
+        }
+
+        if(isprint(ch) || ch == '\n'){
+            buffer[valid_length] = (char)toupper(ch);
+            valid_length++;
+        }
+    }
+
+    return valid_length;
 }
 
 int main(void){
@@ -117,6 +164,8 @@ int main(void){
 
     struct pollfd fds[MAX_FDS];
 
+    int escape_state[MAX_FDS] = {0};
+
     for(int i=0; i < MAX_FDS; i++){
         fds[i].fd = -1;
         fds[i].events = POLLIN;
@@ -162,7 +211,7 @@ int main(void){
                     perror("accept");
             }
             else{
-                if(addClient(fds, client_fd) == -1){
+                if(addClient(fds, client_fd, escape_state) == -1){
                     fprintf(stderr, "Too many clients\n");
                     close(client_fd);
                 }
@@ -197,10 +246,22 @@ int main(void){
                     continue;
                 }
 
-                for(ssize_t j=0; j < n; j++)
-                    buffer[j] = (char)toupper((unsigned char)buffer[j]);
+                size_t valid_length = filterBuffer(buffer, (size_t)n, &escape_state[i]);
 
-                if(writeAll(STDOUT_FILENO, buffer, (size_t)n) == -1){
+                if(valid_length == 0)
+                    continue;
+
+                char prefix[64];
+
+                int len = snprintf(prefix, sizeof(prefix), "Client %d: ", i);
+
+                if(len < 0 || (size_t)len >= sizeof(prefix)){
+                    fprintf(stderr, "Prefix formatting error\n");
+                    result = 1;
+                    break;
+                }
+
+                if(writeAll(STDOUT_FILENO, prefix, (size_t)len) == -1 || writeAll(STDOUT_FILENO, buffer, valid_length) == -1){
                     perror("write stdout");
                     result = 1;
                     break;
