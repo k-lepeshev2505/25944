@@ -309,17 +309,7 @@ int main(void){
             if(valid_length == 0)
                 continue;
 
-            char prefix[64];
-
-            int len = snprintf(prefix, sizeof(prefix), "Client %d: ", i);
-
-            if(len < 0 || (size_t)len >= sizeof(prefix)){
-                fprintf(stderr, "Prefix formatting error\n");
-                result = 1;
-                break;
-            }
-
-            if(writeAll(STDOUT_FILENO, prefix, (size_t)len) == -1 || writeAll(STDOUT_FILENO, buffer, valid_length) == -1){
+            if(writeAll(STDOUT_FILENO, buffer, valid_length) == -1){
                 perror("write stdout");
                 result = 1;
                 break;

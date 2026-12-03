@@ -6,8 +6,13 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <ctype.h>
+#include <time.h>
 
 #define SOCKET_PATH "task31.sock"
+
+#define SEND_COUNT 200
+#define SEND_DELAY_NS 20000000L
 
 int writeAll(int fd, const char *text, size_t length){
     ssize_t n = 0;
@@ -33,7 +38,19 @@ int writeAll(int fd, const char *text, size_t length){
     return 0;
 }
 
-int main(void){
+int main(int argc, char *argv[]){
+    if(argc != 2){
+        fprintf(stderr, "Usage: %s character\n", argv[0]);
+        exit(1);
+    }
+
+    if(argv[1][0] == '\0' || argv[1][1] != '\0' || !isprint((unsigned char)argv[1][0])){
+        fprintf(stderr, "Expected one printable character\n");
+        exit(1);
+    }
+
+    char symbol = argv[1][0];
+
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
     if(fd == -1){
@@ -55,29 +72,29 @@ int main(void){
         exit(1);
     }
 
-    char buffer[256];
-    ssize_t n = 0;
     int result = 0;
 
-    while(1){
-        n = read(STDIN_FILENO, buffer, sizeof(buffer));
-
-        if(n == -1){
-            if(errno == EINTR)
-                continue;
-
-            perror("read stdin");
+    for(int i=0; i < SEND_COUNT; i++){
+        if(writeAll(fd, &symbol, 1) == -1){
+            perror("write socket");
             result = 1;
             break;
         }
 
-        if(n == 0)
-            break;
+        if(i + 1 < SEND_COUNT){
+            struct timespec delay = {0, SEND_DELAY_NS};
 
-        if(writeAll(fd, buffer, (size_t)n) == -1){
-            perror("write socket");
-            result = 1;
-            break;
+            while(nanosleep(&delay, &delay) == -1){
+                if(errno == EINTR)
+                    continue;
+
+                perror("nanosleep");
+                result = 1;
+                break;
+            }
+
+            if(result != 0)
+                break;
         }
     }
 
