@@ -6,16 +6,16 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <ctype.h>
-#include <time.h>
+#include <signal.h>
 
 #define SOCKET_PATH "task32.sock"
-
-#define SEND_COUNT 200
-#define SEND_DELAY_NS 20000000L
+#define GO_BYTE 'G'
+#define BLOCK_SIZE 32
+#define SEND_BYTES (1024 * 1024)
 
 int writeAll(int fd, const char *text, size_t length){
     ssize_t n = 0;
+    
     while(length > 0){
         n = write(fd, text, length);
 
@@ -40,16 +40,21 @@ int writeAll(int fd, const char *text, size_t length){
 
 int main(int argc, char *argv[]){
     if(argc != 2){
-        fprintf(stderr, "Usage: %s character\n", argv[0]);
+        fprintf(stderr, "Usage: %s x|y\n", argv[0]);
         exit(1);
     }
 
-    if(argv[1][0] == '\0' || argv[1][1] != '\0' || !isprint((unsigned char)argv[1][0])){
-        fprintf(stderr, "Expected one printable character\n");
+    if((argv[1][0] != 'x' && argv[1][0] != 'y') || argv[1][1] != '\0'){
+        fprintf(stderr, "Expected x or y\n");
         exit(1);
     }
 
     char symbol = argv[1][0];
+
+    if(signal(SIGPIPE, SIG_IGN) == SIG_ERR){
+        perror("signal SIGPIPE");
+        exit(1);
+    }
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
@@ -72,33 +77,42 @@ int main(int argc, char *argv[]){
         exit(1);
     }
 
+    char go;
+    ssize_t n = 0;
+
+    while(1){
+        n = read(fd, &go, 1);
+
+        if(n == -1 && errno == EINTR)
+            continue;
+
+        break;
+    }
+
+    if(n != 1 || go != GO_BYTE){
+        if(n == -1)
+            perror("read GO");
+        else
+            fprintf(stderr, "Server did not send GO\n");
+
+        close(fd);
+        exit(1);
+    }
+
+    char buffer[BLOCK_SIZE];
+
+    memset(buffer, symbol, sizeof(buffer));
+
     int result = 0;
 
-    for(int i=0; i < SEND_COUNT; i++){
-        if(writeAll(fd, &symbol, 1) == -1){
+    for(int i=0; i < SEND_BYTES / BLOCK_SIZE; i++){
+        if(writeAll(fd, buffer, sizeof(buffer)) == -1){
             perror("write socket");
             result = 1;
             break;
         }
-
-        if(i + 1 < SEND_COUNT){
-            struct timespec delay = {0, SEND_DELAY_NS};
-
-            while(nanosleep(&delay, &delay) == -1){
-                if(errno == EINTR)
-                    continue;
-
-                perror("nanosleep");
-                result = 1;
-                break;
-            }
-
-            if(result != 0)
-                break;
-        }
     }
 
     close(fd);
-
     exit(result);
 }

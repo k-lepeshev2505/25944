@@ -9,10 +9,17 @@
 #include <sys/un.h>
 #include <poll.h>
 #include <signal.h>
+#include <time.h>
 
 #define SOCKET_PATH "task31.sock"
+#define GO_BYTE 'G'
+#define BLOCK_SIZE 32
+#define SEND_BYTES (1024 * 1024)
+#define PREVIEW_SIZE 400
+#define LINE_SIZE 40
+
 #define MAX_CLIENTS 2
-#define MAX_FDS (MAX_CLIENTS + 1)
+#define RUN_TIMEOUT 20
 
 volatile sig_atomic_t stop = 0;
 
@@ -40,77 +47,169 @@ int writeAll(int fd, const char *text, size_t length){
     return 0;
 }
 
-int addClient(struct pollfd *fds, int client_fd, int *escape_state){
-    for(int i=1; i < MAX_FDS; i++){
-        if(fds[i].fd == -1){
-            fds[i].fd = client_fd;
-            fds[i].events = POLLIN;
-            fds[i].revents = 0;
-
-            escape_state[i] = 0;
-
-            return 0;
-        }
-    }
-    return -1;
-}
-
-void removeClient(struct pollfd *fds, int idx){
-    close(fds[idx].fd);
-
-    fds[idx].fd = -1;
-    fds[idx].events = 0;
-    fds[idx].revents = 0;
-}
-
 void handleSignal(int sig){
     (void)sig;
     stop = 1;
 }
 
-int skipEscapeByte(unsigned char ch, int *state){
-    if(*state == 1){
-        *state = 0;
-        if(ch == '[' || ch == 'O'){
-            *state = 2;
-            return 1;
+int serveClients(int server_fd, int *clients){
+    for(int i=0; i < MAX_CLIENTS; i++){
+        while(!stop){
+            clients[i] = accept(server_fd, NULL, NULL);
+
+            if(clients[i] == -1 && errno == EINTR)
+                continue;
+
+            break;
         }
-    }
-    else if(*state == 2){
-        if(ch >= 0x40 && ch <= 0x7e){
-            *state = 0;
-            return 1;
-        }
-        if(ch >= 0x20 && ch <= 0x3f)
+
+        if(stop)
             return 1;
 
-        *state = 0;
+        if(clients[i] == -1){
+            perror("accept");
+            return 1;
+        }
+
+        printf("Client %d connected\n", i + 1);
     }
+    fflush(stdout);
+
+    struct pollfd fds[MAX_CLIENTS];
+
+    for(int i=0; i < MAX_CLIENTS; i++){
+        fds[i].fd = clients[i];
+        fds[i].events = POLLIN;
+        fds[i].revents = 0;
+    }
+
+    struct timespec begin, end;
+    char go = GO_BYTE;
+
+    if(stop)
+        return 1;
+
+    if(clock_gettime(CLOCK_MONOTONIC, &begin) == -1){
+        perror("clock_gettime");
+        return 1;
+    }
+
+    for(int i=0; i < MAX_CLIENTS; i++){
+        if(writeAll(clients[i], &go, 1) == -1){
+            perror("write GO");
+            return 1;
+        }
+    }
+
+    char buffer[BLOCK_SIZE];
+    char preview[PREVIEW_SIZE];
+    
+    size_t received[MAX_CLIENTS] = {0};
+    char symbols[MAX_CLIENTS] = {0};
+
+    size_t shown = 0;
+    int remaining = MAX_CLIENTS;
+
+    int ready = 0;
+
+    while(!stop && remaining > 0){
+        ready = poll(fds, MAX_CLIENTS, 1000);
+
+        if(ready == -1){
+            if(errno == EINTR)
+                continue;
+
+            perror("poll");
+            return 1;
+        }
+
+        if(ready == 0)
+            continue;
+        for(int i=0; i < MAX_CLIENTS && !stop; i++){
+            if(clients[i] == -1)
+                continue;
+
+            if(!(fds[i].revents & (POLLIN | POLLHUP))){
+                if(fds[i].revents & (POLLERR | POLLNVAL)){
+                    fprintf(stderr, "Client socket error\n");
+                    return 1;
+                }
+                continue;
+            }
+
+            ssize_t n = read(clients[i], buffer, sizeof(buffer));
+
+            if(n == -1){
+                if(errno == EINTR)
+                    continue;
+
+                perror("read");
+                return 1;
+            }
+
+            if(n == 0){
+                close(clients[i]);
+
+                clients[i] = -1;
+                fds[i].fd = -1;
+                remaining--;
+                continue;
+            }
+
+            if(received[i] == 0)
+                symbols[i] = buffer[0];
+
+            if((symbols[i] != 'x' && symbols[i] != 'y') || (size_t)n > SEND_BYTES - received[i]){
+                fprintf(stderr, "Client %d sent unexpected data\n", i + 1);
+                return 1;
+            }
+
+            for(ssize_t j=0; j < n; j++){
+                if(buffer[j] != symbols[i]){
+                    fprintf(stderr, "Client %d sent unexpected data\n", i + 1);
+                    return 1;
+                }
+
+                char ch = (char)toupper((unsigned char)buffer[j]);
+
+                if(shown < PREVIEW_SIZE){
+                    preview[shown] = ch;
+                    shown++;
+                }
+            }
+
+            received[i] += (size_t)n;
+        }
+    }
+
+    if(stop)
+        return 1;
+
+    if(clock_gettime(CLOCK_MONOTONIC, &end) == -1){
+        perror("clock_gettime");
+        return 1;
+    }
+
+    for(int i=0; i < MAX_CLIENTS; i++)
+        printf("Client %d disconnected\n", i + 1);
+
+    if(received[0] != SEND_BYTES || received[1] != SEND_BYTES || symbols[0] == symbols[1]){
+        fprintf(stderr, "Expected one complete x stream and one complete y stream\n");
+        return 1;
+    }
+
+    for(size_t i=0; i < shown; i++){
+        putchar(preview[i]);
+        
+        if((i + 1) % LINE_SIZE == 0 || i + 1 == shown)
+            putchar('\n');
+    }
+
+    double seconds = (double)(end.tv_sec - begin.tv_sec) + (end.tv_nsec - begin.tv_nsec) / 1000000000.0;
+
+    printf("Time: %.6f s\n", seconds);
 
     return 0;
-}
-
-size_t filterBuffer(char *buffer, size_t length, int *state){
-    size_t valid_length = 0;
-
-    for(size_t i=0; i < length; i++){
-        unsigned char ch = (unsigned char)buffer[i];
-
-        if(skipEscapeByte(ch,state))
-            continue;
-
-        if(ch == 0x1b){
-            *state = 1;
-            continue;
-        }
-
-        if(isprint(ch) || ch == '\n'){
-            buffer[valid_length] = (char)toupper(ch);
-            valid_length++;
-        }
-    }
-
-    return valid_length;
 }
 
 int main(void){
@@ -118,9 +217,9 @@ int main(void){
 
     memset(&sa, 0, sizeof(sa));
 
-    sa.sa_handler = handleSignal;
-
     sigemptyset(&sa.sa_mask);
+
+    sa.sa_handler = handleSignal;
 
     sa.sa_flags = 0;
 
@@ -134,6 +233,16 @@ int main(void){
         exit(1);
     }
 
+    if(sigaction(SIGALRM, &sa, NULL) == -1){
+        perror("sigaction SIGALRM");
+        exit(1);
+    }
+
+    if(signal(SIGPIPE, SIG_IGN) == SIG_ERR){
+        perror("signal SIGPIPE");
+        exit(1);
+    }
+
     int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
     if(server_fd == -1){
@@ -142,7 +251,7 @@ int main(void){
     }
 
     struct sockaddr_un addr;
-
+    
     memset(&addr, 0, sizeof(addr));
 
     addr.sun_family = AF_UNIX;
@@ -155,123 +264,30 @@ int main(void){
         exit(1);
     }
 
-    if(listen(server_fd, MAX_CLIENTS) == -1){
+    int clients[MAX_CLIENTS];
+
+    for(int i=0; i < MAX_CLIENTS; i++)
+        clients[i] = -1;
+    
+    int result = 1;
+
+    if(listen(server_fd, MAX_CLIENTS) == -1)
         perror("listen");
-        close(server_fd);
-        unlink(SOCKET_PATH);
-        exit(1);
+    else{
+        alarm(RUN_TIMEOUT);
+        result = serveClients(server_fd, clients);
+        alarm(0);
     }
 
-    struct pollfd fds[MAX_FDS];
+    if(stop)
+        fprintf(stderr, "Run interrupted or timed out\n");
 
-    int escape_state[MAX_FDS] = {0};
-
-    for(int i=0; i < MAX_FDS; i++){
-        fds[i].fd = -1;
-        fds[i].events = POLLIN;
-        fds[i].revents = 0;
+    for(int i=0; i < MAX_CLIENTS; i++){
+        if(clients[i] != -1)
+            close(clients[i]);
     }
 
-    fds[0].fd = server_fd;
-
-    char buffer[256];
-    ssize_t n = 0;
-
-    int result = 0, ready = 0;
-
-    while(!stop){
-        ready = poll(fds, MAX_FDS, 1000);
-
-        if(ready == -1){
-            if(errno == EINTR)
-                continue;
-
-            perror("poll");
-            result = 1;
-            break;
-        }
-
-        if(stop)
-            break;
-
-        if(ready == 0)
-            continue;
-
-        if(fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)){
-            fprintf(stderr, "Server socket error\n");
-            result = 1;
-            break;
-        }
-
-        if(fds[0].revents & POLLIN){
-            int client_fd = accept(server_fd, NULL, NULL);
-
-            if(client_fd == -1){
-                if(errno != EINTR)
-                    perror("accept");
-            }
-            else{
-                if(addClient(fds, client_fd, escape_state) == -1){
-                    fprintf(stderr, "Too many clients\n");
-                    close(client_fd);
-                }
-            }
-        }
-
-        for(int i=1; i < MAX_FDS; i++){
-            if(fds[i].fd == -1)
-                continue;
-            
-            short events = fds[i].revents;
-
-            if(events & POLLNVAL){
-                removeClient(fds, i);
-                continue;
-            }
-            
-            if(events & (POLLIN | POLLHUP)){
-                n = read(fds[i].fd, buffer, sizeof(buffer));
-
-                if(n == -1){
-                    if(errno == EINTR)
-                        continue;
-
-                    perror("read");
-                    removeClient(fds, i);
-                    continue;
-                }
-
-                if(n == 0){
-                    removeClient(fds, i);
-                    continue;
-                }
-
-                size_t valid_length = filterBuffer(buffer, (size_t)n, &escape_state[i]);
-
-                if(valid_length == 0)
-                    continue;
-
-                if(writeAll(STDOUT_FILENO, buffer, valid_length) == -1){
-                    perror("write stdout");
-                    result = 1;
-                    break;
-                }
-            }
-            else if(events & POLLERR){
-                fprintf(stderr, "Client socket error\n");
-                removeClient(fds, i);
-            }
-        }
-
-        if(result != 0)
-            break;
-    }
-
-    for(int i=0; i < MAX_FDS; i++){
-        if(fds[i].fd != -1)
-            close(fds[i].fd);
-    }
-
+    close(server_fd);
     if(unlink(SOCKET_PATH) == -1){
         perror("unlink");
         result = 1;
