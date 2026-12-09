@@ -241,9 +241,6 @@ int serveClients(int server_fd, int *clients){
         return 1;
     }
 
-    for(int i=0; i < MAX_CLIENTS; i++)
-        printf("Client %d disconnected\n", i + 1);
-
     if(received[0] != SEND_BYTES || received[1] != SEND_BYTES || symbols[0] == symbols[1]){
         fprintf(stderr, "Expected one complete x stream and one complete y stream\n");
         return 1;
@@ -255,6 +252,9 @@ int serveClients(int server_fd, int *clients){
         if((i + 1) % LINE_SIZE == 0 || i + 1 == shown)
             putchar('\n');
     }
+
+    for(int i=0; i < MAX_CLIENTS; i++)
+        printf("Client %d disconnected\n", i + 1);
 
     double seconds = (double)(end.tv_sec - begin.tv_sec) + (end.tv_nsec - begin.tv_nsec) / 1000000000.0;
 
@@ -300,7 +300,7 @@ int main(void){
     }
 
     int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    
+
     if(server_fd == -1){
         perror("socket");
         exit(1);
