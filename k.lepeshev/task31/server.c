@@ -13,7 +13,7 @@
 
 #define SOCKET_PATH "task31.sock"
 #define GO_BYTE 'G'
-#define BLOCK_SIZE 1
+#define BLOCK_SIZE 4
 #define SEND_BYTES 1200
 #define LINE_SIZE 40
 
