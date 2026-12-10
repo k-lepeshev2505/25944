@@ -14,7 +14,7 @@
 
 #define SOCKET_PATH "task32.sock"
 #define GO_BYTE 'G'
-#define BLOCK_SIZE 8
+#define BLOCK_SIZE 1
 #define SEND_BYTES 1200
 #define LINE_SIZE 40
 
