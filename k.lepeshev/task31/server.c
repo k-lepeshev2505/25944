@@ -13,9 +13,8 @@
 
 #define SOCKET_PATH "task31.sock"
 #define GO_BYTE 'G'
-#define BLOCK_SIZE 32
-#define SEND_BYTES (1024 * 1024)
-#define PREVIEW_SIZE 400
+#define BLOCK_SIZE 8
+#define SEND_BYTES 1200
 #define LINE_SIZE 40
 
 #define MAX_CLIENTS 2
@@ -102,7 +101,6 @@ int serveClients(int server_fd, int *clients){
     }
 
     char buffer[BLOCK_SIZE];
-    char preview[PREVIEW_SIZE];
     
     size_t received[MAX_CLIENTS] = {0};
     char symbols[MAX_CLIENTS] = {0};
@@ -172,10 +170,12 @@ int serveClients(int server_fd, int *clients){
 
                 char ch = (char)toupper((unsigned char)buffer[j]);
 
-                if(shown < PREVIEW_SIZE){
-                    preview[shown] = ch;
-                    shown++;
-                }
+                putchar(ch);
+
+                shown++;
+
+                if(shown % LINE_SIZE == 0)
+                    putchar('\n');
             }
 
             received[i] += (size_t)n;
@@ -184,6 +184,11 @@ int serveClients(int server_fd, int *clients){
 
     if(stop)
         return 1;
+
+    if(fflush(stdout) == EOF){
+        perror("fflush");
+        return 1;
+    }
 
     if(clock_gettime(CLOCK_MONOTONIC, &end) == -1){
         perror("clock_gettime");
@@ -195,19 +200,12 @@ int serveClients(int server_fd, int *clients){
         return 1;
     }
 
-    for(size_t i=0; i < shown; i++){
-        putchar(preview[i]);
-
-        if((i + 1) % LINE_SIZE == 0 || i + 1 == shown)
-            putchar('\n');
-    }
-
     for(int i=0; i < MAX_CLIENTS; i++)
         printf("Client %d disconnected\n", i + 1);
 
-    double seconds = (double)(end.tv_sec - begin.tv_sec) + (end.tv_nsec - begin.tv_nsec) / 1000000000.0;
+    double milliseconds = (double)(end.tv_sec - begin.tv_sec) * 1000.0 + (end.tv_nsec - begin.tv_nsec) / 1000000.0;
 
-    printf("Time: %.6f s\n", seconds);
+    printf("Time: %.3f ms\n", milliseconds);
 
     return 0;
 }

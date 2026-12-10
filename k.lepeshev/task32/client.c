@@ -10,8 +10,8 @@
 
 #define SOCKET_PATH "task32.sock"
 #define GO_BYTE 'G'
-#define BLOCK_SIZE 32
-#define SEND_BYTES (1024 * 1024)
+#define BLOCK_SIZE 8
+#define SEND_BYTES 1200
 
 int writeAll(int fd, const char *text, size_t length){
     ssize_t n = 0;
